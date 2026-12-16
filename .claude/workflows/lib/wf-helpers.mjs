@@ -98,7 +98,9 @@ export function cveReconcile({ claimed_score, computed_score, nvd_score, claimed
 // screenshots or code-references. Entries: {path, type: 'file'|'glob'}.
 // ---------------------------------------------------------------------------
 export function EVIDENCE_MANIFEST(finding) {
-  const dir = `${finding.dir}/evidence/validation`;
+  // finding.dir may carry a trailing slash (executor schema form
+  // `findings/finding-X/`); strip it so the joined paths never double the slash.
+  const dir = `${String(finding.dir || '').replace(/\/+$/, '')}/evidence/validation`;
   const files = [
     { path: `${dir}/validation-summary.md`, type: 'file' },
     { path: `${dir}/poc-rerun-output.txt`, type: 'file' },
@@ -111,12 +113,18 @@ export function EVIDENCE_MANIFEST(finding) {
 }
 
 // probe = { files: [{path, exists, bytes}] } from the one-job evidence-probe agent.
+// Path matching tolerates probe drift: a doubled slash (trailing-slash dir) or a
+// probe-reported RESOLVED (longer) path still matches the manifest entry.
 export function evidenceComplete(finding, probe) {
+  const norm = (p) => String(p || '').replace(/\/{2,}/g, '/').replace(/^\.\//, '');
   const manifest = EVIDENCE_MANIFEST(finding);
-  const got = new Map(((probe && probe.files) || []).map((f) => [f.path, f]));
+  const files = (probe && probe.files) || [];
+  const got = new Map(files.map((f) => [norm(f.path), f]));
   const missing = [];
   for (const m of manifest) {
-    const hit = got.get(m.path);
+    const key = norm(m.path);
+    let hit = got.get(key);
+    if (!hit) hit = files.find((f) => { const n = norm(f.path); return n.endsWith('/' + key) || key.endsWith('/' + n); });
     if (!hit || !hit.exists || !(Number(hit.bytes) > 0)) missing.push(m.path);
   }
   return { all_present: missing.length === 0, missing };
@@ -534,9 +542,9 @@ export function refuterPrompt(f, i, P = {}) {
 }
 
 export function probePrompt(f, manifest, P = {}) {
-  return `ROLE: EVIDENCE PROBE (one job, no judgment). cwd is repo root. For EACH path below, run \`test -f\`/\`wc -c\` (for a \`*.png\` glob, count matching files and report the largest as one entry with its byte size; exists=true iff at least one non-empty match). Report ONLY the real on-disk facts — do not create, repair, or judge anything.\n\n` +
+  return `ROLE: EVIDENCE PROBE (one job, no judgment). cwd is repo root. The PATHS below are relative to the engagement OUTPUT_DIR (${P.OUTPUT_DIR || '.'}) - resolve each under it (cd there, or prefix the path) before running \`test -f\`/\`wc -c\` (for a \`*.png\` glob, count matching files and report the largest as one entry with its byte size; exists=true iff at least one non-empty match). Report ONLY the real on-disk facts - do not create, repair, or judge anything.\n\n` +
     `FINDING: ${f.id}\nPATHS:\n${manifest.map((m) => `  - ${m.path} (${m.type})`).join('\n')}\n\n` +
-    `Return PROBE_SCHEMA: files:[{path, exists, bytes}] with one entry per path above (use the exact path string given).`;
+    `Return PROBE_SCHEMA: files:[{path, exists, bytes}] with one entry per path above; the \`path\` field is the exact path string given above, unmodified, and exists/bytes are the facts measured at the resolved location.`;
 }
 
 export function reproPrompt(f, poc, P = {}) {
