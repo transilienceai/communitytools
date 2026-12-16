@@ -88,6 +88,15 @@ ok(!cveReconcile({ claimed_score: 7.0, nvd_score: 7.0 }).reconciled, 'reconcile 
   ] };
   eq(evidenceComplete(raw, probe).all_present, true, 'raw finding evidence complete');
   eq(evidenceComplete(web, probe).all_present, false, 'web finding missing screenshots -> incomplete');
+  // trailing-slash dir (executor schema form `findings/finding-X/`) must not double
+  // the slash, and a probe that stat'ed the resolved location (longer path) or
+  // collapsed the slash still matches (cure-round regression for the b1m1 demotion).
+  const slashed = { id: 'F3', dir: 'd/finding-F3/', is_web: false, cve_ids: [], cites_code: false };
+  ok(EVIDENCE_MANIFEST(slashed).every((m) => !m.path.includes('//')), 'trailing-slash dir yields single-slash manifest paths');
+  const slashedProbe = { files: probe.files.map((f) => ({ ...f, path: f.path.replace('finding-F2', 'finding-F3') })) };
+  eq(evidenceComplete(slashed, slashedProbe).all_present, true, 'collapsed-slash probe matches trailing-slash manifest');
+  const resolvedProbe = { files: slashedProbe.files.map((f) => ({ ...f, path: 'out/' + f.path })) };
+  eq(evidenceComplete(slashed, resolvedProbe).all_present, true, 'probe reporting the resolved longer path still matches (suffix)');
 }
 
 // --- computeVerdict truth table ------------------------------------------
