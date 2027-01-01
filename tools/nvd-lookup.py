@@ -415,12 +415,51 @@ def format_cve(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _brain_db_path(flag=None):
+    """Resolve the local HexBrain corpus DB: --brain flag > TI_BRAIN_DB env > conventional local path. Optional."""
+    import pathlib
+    for cand in (flag, os.environ.get("TI_BRAIN_DB"),
+                 str(pathlib.Path(__file__).resolve().parent.parent / "target-intelligence" / "refs" / "hexbrain" / "hexbrain.db")):
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def brain_kev_epss(cve_id, db_path):
+    """Read-only CISA-KEV + FIRST-EPSS enrichment from the local corpus. Returns a text block or ''. Never raises."""
+    if not db_path:
+        return ""
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:" + db_path.replace("\\", "/") + "?mode=ro", uri=True)
+        try:
+            r = c.execute("SELECT cvss,kev,epss,likelihood FROM cves WHERE UPPER(id)=UPPER(?)", (cve_id,)).fetchone()
+        finally:
+            c.close()
+        if not r:
+            return "  Exploitation intel: not in local KEV/EPSS corpus\n"
+        cvss, kev, epss, likelihood = r
+        kev_s = "YES — CISA KEV (actively exploited in the wild)" if kev else "no"
+        pct = ""
+        try:
+            pct = f" ({float(likelihood) * 100:.0f}% in 30d)" if likelihood else ""
+        except Exception:
+            pass
+        return (f"  CISA KEV:   {kev_s}\n"
+                f"  EPSS:       {epss}{pct}\n")
+    except Exception:
+        return ""
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=True)
     ap.add_argument("cve_ids", nargs="*", metavar="CVE-ID")
     ap.add_argument("--cache-dir", help="Freeze lookups: read/write <dir>/<CVE>.json (zero network on hit)")
+    ap.add_argument("--brain", nargs="?", const="", metavar="DB",
+                    help="Enrich with CISA-KEV + FIRST-EPSS from a local HexBrain corpus (path, or auto-detect TI_BRAIN_DB / target-intelligence/refs/hexbrain/hexbrain.db)")
     args = ap.parse_args(argv)
+    brain_db = _brain_db_path(args.brain if args.brain else None) if args.brain is not None else None
 
     if not args.cve_ids:
         print("Usage: python3 tools/nvd-lookup.py CVE-XXXX-XXXXX [...]")
@@ -474,6 +513,10 @@ def main(argv=None):
                     pass
 
         print(format_cve(data))
+        if brain_db:
+            block = brain_kev_epss(cve_id, brain_db)
+            if block:
+                sys.stdout.write(block)
 
         # Rate limiting only when we actually hit the network (cache hits are free).
         if not hit and i < len(cve_ids) - 1:
